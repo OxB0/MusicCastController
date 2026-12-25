@@ -9,6 +9,10 @@ const PHASES: usize = 256;
 /// How much captured audio to keep in hand, in seconds. Capture arrives in
 /// ~10 ms bursts, so this rides out scheduling jitter.
 const TARGET_FILL: f64 = 0.060;
+/// On a computer that is often late, the cushion grows up to this.
+const MOST_FILL: f64 = 0.200;
+/// Sound that is back this soon was late, not paused. In seconds.
+const HICCUP: f64 = 0.5;
 const FADE: usize = 128;
 /// The sound card clock and ours differ by well under this.
 const MAX_CORRECTION: f64 = 0.004;
@@ -21,7 +25,10 @@ pub struct DriftResampler {
     history: VecDeque<Frame>,
     position: f64,
     smoothed_fill: f64,
+    target: f64,
     primed: bool,
+    /// Seconds of silence since sound stopped coming; `None` before any came.
+    gap: Option<f64>,
     /// Frames left of the fade that hides the start after a gap.
     fade_in: usize,
 }
@@ -34,7 +41,9 @@ impl DriftResampler {
             history: VecDeque::from(vec![[0.0; 2]; TAPS]),
             position: 0.0,
             smoothed_fill: TARGET_FILL,
+            target: TARGET_FILL,
             primed: false,
+            gap: None,
             fade_in: 0,
         }
     }
@@ -47,7 +56,13 @@ impl DriftResampler {
         }
         let available = bus.len() as f64 / self.rate as f64;
         if !self.primed {
-            if available < TARGET_FILL {
+            if available == 0.0 {
+                self.gap = self.gap.map(|gap| gap + out.len() as f64 / OUTPUT_RATE as f64);
+            } else if self.gap.take().is_some_and(|gap| gap < HICCUP) && self.target < MOST_FILL {
+                self.target = (self.target * 1.4).min(MOST_FILL);
+                log::info!("sound arrived late; keeping {:.0} ms in hand from now on", self.target * 1000.0);
+            }
+            if available < self.target {
                 out.fill([0.0; 2]);
                 return false;
             }
@@ -57,7 +72,7 @@ impl DriftResampler {
         }
 
         self.smoothed_fill += (available - self.smoothed_fill) * 0.01;
-        let error = (self.smoothed_fill - TARGET_FILL) / TARGET_FILL;
+        let error = (self.smoothed_fill - self.target) / self.target;
         let correction = (error * 0.002).clamp(-MAX_CORRECTION, MAX_CORRECTION);
         let step = self.rate as f64 / OUTPUT_RATE as f64 * (1.0 + correction);
 
@@ -75,7 +90,6 @@ impl DriftResampler {
                 self.history.pop_front();
             }
             if bus.pop_into(&mut self.history, whole) < whole {
-                log::debug!("capture ran dry");
                 // Playback paused or the source went away: finish in silence
                 // and collect a fresh cushion before resuming.
                 fade_out(&mut out[..=i]);
@@ -84,6 +98,7 @@ impl DriftResampler {
                 self.history.resize(TAPS, [0.0; 2]);
                 self.position = 0.0;
                 self.primed = false;
+                self.gap = Some(0.0);
                 return true;
             }
         }
@@ -222,6 +237,29 @@ mod tests {
                 .1;
             assert!(longest_silence < 3, "dropout of {longest_silence} samples");
         }
+    }
+
+    #[test]
+    fn grows_the_cushion_after_hiccups_but_not_after_pauses() {
+        let bus = AudioBus::default();
+        let mut resampler = DriftResampler::new(48_000);
+        let mut out = [[0f32; 2]; 352];
+        let mut play_then_wait = |r: &mut DriftResampler, blocks: usize| {
+            bus.push((0..12_000).map(|_| [0.1; 2]));
+            while r.fill(&bus, &mut out) {}
+            for _ in 0..blocks {
+                r.fill(&bus, &mut out);
+            }
+        };
+        play_then_wait(&mut resampler, 1000); // 8 s of nothing: the music was paused
+        play_then_wait(&mut resampler, 10); // 80 ms: this computer was busy
+        assert_eq!(resampler.target, TARGET_FILL);
+        play_then_wait(&mut resampler, 10);
+        assert!(resampler.target > TARGET_FILL);
+        for _ in 0..20 {
+            play_then_wait(&mut resampler, 10);
+        }
+        assert_eq!(resampler.target, MOST_FILL);
     }
 
     #[test]

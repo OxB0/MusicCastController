@@ -145,6 +145,7 @@ impl Session {
         let mut keepalive = tokio::time::interval(KEEPALIVE);
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         keepalive.tick().await;
+        let mut resent = 0;
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -163,6 +164,11 @@ impl Session {
                     Some(Command::Latency(frames)) => self.sink.latency_frames.store(frames, Ordering::Relaxed),
                 },
                 _ = keepalive.tick() => {
+                    let now = self.sink.resent.load(Ordering::Relaxed);
+                    if now > resent {
+                        log::info!("{} packets were lost on the network and sent again", now - resent);
+                        resent = now;
+                    }
                     self.rtsp.request("OPTIONS", "*", &[], &[]).await?;
                 }
                 error = self.rtsp.closed() => return Err(error),

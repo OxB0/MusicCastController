@@ -3,7 +3,7 @@ use anyhow::{anyhow, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -35,6 +35,7 @@ impl Capture {
         source_id: Option<String>,
         on_status: impl Fn(Result<String, String>) + Send + 'static,
     ) -> Self {
+        super::stay_awake_in_background();
         let (stop, stopped) = channel();
         let thread = std::thread::Builder::new()
             .name("audio-capture".into())
@@ -46,7 +47,8 @@ impl Capture {
                 let mut last_error = String::new();
                 loop {
                     let failed = Arc::new(AtomicBool::new(false));
-                    match open(&bus, source_id.as_deref(), failed.clone()) {
+                    let gaps = Arc::new(AtomicU32::new(0));
+                    match open(&bus, source_id.as_deref(), failed.clone(), gaps.clone()) {
                         Ok((stream, id, name)) => {
                             last_error.clear();
                             log::info!("recording from {name} at {} Hz", bus.rate());
@@ -60,6 +62,12 @@ impl Capture {
                                 ticks += 1;
                                 if failed.load(Ordering::Relaxed) {
                                     break;
+                                }
+                                if ticks % 40 == 0 {
+                                    let gaps = gaps.swap(0, Ordering::Relaxed);
+                                    if gaps > 0 {
+                                        log::info!("gaps in recording in the last 10 s: {gaps}");
+                                    }
                                 }
                                 // Follow the default output, checked every 2 s.
                                 if source_id.is_none() && ticks % 8 == 0 {
@@ -182,6 +190,7 @@ fn open(
     bus: &Arc<AudioBus>,
     source_id: Option<&str>,
     failed: Arc<AtomicBool>,
+    gaps: Arc<AtomicU32>,
 ) -> Result<(cpal::Stream, String, String)> {
     let host = cpal::default_host();
     let device = match source_id {
@@ -195,16 +204,21 @@ fn open(
     let name = device_name(&device);
     let supported = platform::config(&device).with_context(|| format!("cannot read the format of {name}"))?;
     let format = supported.sample_format();
-    let config = supported.config();
+    let mut config = supported.config();
+    if cfg!(windows) {
+        // Room for a fifth of a second, so a late reader loses nothing. Sound
+        // still arrives every 10 ms, so this adds no delay.
+        config.buffer_size = cpal::BufferSize::Fixed(config.sample_rate / 5);
+    }
     bus.reset(config.sample_rate);
 
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, config, bus, failed),
-        SampleFormat::I16 => build::<i16>(&device, config, bus, failed),
-        SampleFormat::I32 => build::<i32>(&device, config, bus, failed),
-        SampleFormat::U8 => build::<u8>(&device, config, bus, failed),
-        SampleFormat::U16 => build::<u16>(&device, config, bus, failed),
-        SampleFormat::I24 => build::<cpal::I24>(&device, config, bus, failed),
+        SampleFormat::F32 => build::<f32>(&device, config, bus, failed, gaps),
+        SampleFormat::I16 => build::<i16>(&device, config, bus, failed, gaps),
+        SampleFormat::I32 => build::<i32>(&device, config, bus, failed, gaps),
+        SampleFormat::U8 => build::<u8>(&device, config, bus, failed, gaps),
+        SampleFormat::U16 => build::<u16>(&device, config, bus, failed, gaps),
+        SampleFormat::I24 => build::<cpal::I24>(&device, config, bus, failed, gaps),
         other => Err(anyhow!("{name} uses an unsupported sample format ({other})")),
     }
     .with_context(|| format!("cannot record from {name}"))?;
@@ -217,6 +231,7 @@ fn build<T>(
     config: cpal::StreamConfig,
     bus: &Arc<AudioBus>,
     failed: Arc<AtomicBool>,
+    gaps: Arc<AtomicU32>,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + Send + 'static,
@@ -224,15 +239,21 @@ where
 {
     let bus = bus.clone();
     let channels = config.channels as usize;
+    let mut prioritised = false;
     Ok(device.build_input_stream(
         config,
         move |data: &[T], _| {
+            // This runs on a thread of the audio library, which leaves it at
+            // normal priority on Windows.
+            if !std::mem::replace(&mut prioritised, true) {
+                super::prioritise_current_thread();
+            }
             bus.push(data.chunks_exact(channels).map(|frame| downmix(frame)));
         },
         move |error| {
             // Glitches are survivable; anything else means reopening.
             if matches!(error.kind(), cpal::ErrorKind::Xrun) {
-                log::debug!("audio capture glitch: {error}");
+                gaps.fetch_add(1, Ordering::Relaxed);
             } else {
                 log::warn!("audio capture stream: {error}");
                 failed.store(true, Ordering::Relaxed);
