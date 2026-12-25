@@ -1,0 +1,37 @@
+:root { --bg: #101116; --panel: #191a21; --raised: rgb(255 255 255 / .07); --lift: #3a3c48; --glass: rgb(255 255 255 / .13); --line: rgb(255 255 255 / .09); --text: #f7f5f2; --soft: #cfcdd2; --muted: #a09fa9; --bad: #ffa08f; color-scheme: dark; }
+:root[data-theme='light'] { --bg: #faf9f7; --panel: #efedea; --raised: rgb(20 18 30 / .065); --lift: #ffffff; --glass: rgb(255 255 255 / .62); --line: rgb(20 18 30 / .1); --text: #17161c; --soft: #45434d; --muted: #66646f; --bad: #b02e18; color-scheme: light; }
+/* Each room sets --h; everything coloured inside it follows. */
+* { --c: oklch(0.72 0.15 var(--h, 28)); --c-text: oklch(0.82 0.12 var(--h, 28)); box-sizing: border-box; margin: 0; }
+[data-theme='light'] * { --c: oklch(0.7 0.14 var(--h, 28)); --c-text: oklch(0.47 0.13 var(--h, 28)); }
+body { background: var(--bg); color: var(--text); font: 15px/1.45 'Rubik Variable', system-ui, sans-serif; user-select: none; -webkit-user-select: none; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); scrollbar-color: var(--lift) transparent; }
+button, input, select { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: pointer; padding: 0; }
+button:disabled { opacity: .4; cursor: default; }
+:focus-visible { outline: 2px solid var(--c-text); outline-offset: 2px; }
+.icon { width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; flex: none; color: var(--muted); }
+.icon:not(:disabled):hover { background: var(--raised); color: var(--text); }
+.chip { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 0 17px; border-radius: 999px; background: var(--raised); font-size: 14px; }
+.chip:not(:disabled):hover { background: var(--glass); }
+.chip.lit { background: var(--text); color: var(--bg); }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.primary { background: var(--text); color: var(--bg); font-weight: 560; min-height: 46px; border-radius: 999px; padding: 0 20px; }
+.hint { color: var(--muted); font-size: 13px; }
+.field { display: grid; gap: 6px; font-size: 14px; }
+select, input[type='text'] { width: 100%; min-height: 44px; padding: 0 14px; border-radius: 13px; border: 0; background: var(--raised); }
+option { background: var(--panel); }
+.toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 42px; }
+.slide { display: grid; grid-template-columns: 112px 1fr 56px; align-items: center; gap: 12px; font-size: 14px; }
+.slide output { text-align: end; font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); }
+input[type='checkbox'] { appearance: none; width: 46px; height: 28px; border-radius: 14px; background: var(--muted); flex: none; cursor: pointer; display: grid; align-items: center; padding: 3px; transition: background .15s; }
+input[type='checkbox']::before { content: ''; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: translate .15s; }
+input[type='checkbox']:checked { background: oklch(0.62 0.15 var(--h, 155)); }
+input[type='checkbox']:checked::before { translate: 18px; }
+input[type='checkbox']:disabled { opacity: .4; }
+input[type='range'] { display: block; appearance: none; width: 100%; height: 28px; background: none; cursor: pointer; border-radius: 14px; }
+input[type='range']::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--c-text) var(--fill, 0%), var(--glass) var(--fill, 0%)); }
+[data-theme='light'] input[type='range']::-webkit-slider-runnable-track { background: linear-gradient(90deg, var(--c-text) var(--fill, 0%), rgb(20 18 30 / .16) var(--fill, 0%)); }
+input[type='range']::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; margin-top: -6px; border-radius: 50%; background: #fff; box-shadow: 0 1px 5px rgb(0 0 0 / .4); }
+progress { appearance: none; border: 0; background: var(--glass); border-radius: 2px; overflow: hidden; }
+progress::-webkit-progress-bar { background: var(--glass); }
+progress::-webkit-progress-value { background: var(--text); }
+@media (prefers-reduced-motion: reduce) { *, ::before { transition: none !important; animation: none !important; } }

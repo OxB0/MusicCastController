@@ -1,0 +1,67 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          # One app for both Apple and Intel processors.
+          - { name: macOS, os: macos-latest, args: --target universal-apple-darwin }
+          # The oldest system with WebKitGTK 4.1, so it also runs on older ones.
+          - { name: Linux, os: ubuntu-22.04 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev patchelf
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: cargo test --workspace
+      - run: npm run tauri build -- ${{ matrix.args }}
+        env: { APPIMAGE_EXTRACT_AND_RUN: 1 }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: installers-${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            target/**/release/bundle/**/*.exe
+            target/**/release/bundle/**/*.dmg
+            target/**/release/bundle/**/*.deb
+            target/**/release/bundle/**/*.rpm
+            target/**/release/bundle/**/*.AppImage
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: files }
+      - run: |
+          (cd extension && zip -r ../youtube-picture-delay.zip .)
+          find files -type f -exec mv {} . \;
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "MusicCast Controller ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md \
+            ./*.exe ./*.dmg ./*.deb ./*.rpm ./*.AppImage youtube-picture-delay.zip
+        env:
+          GH_TOKEN: ${{ github.token }}

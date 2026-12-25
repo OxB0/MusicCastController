@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <style>
+    body { width: 290px; margin: 0; padding: 18px; font: 15px/1.4 system-ui, sans-serif; background: #191a21; color: #f7f5f2; }
+    label { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    input[type='range'] { width: 100%; margin: 14px 0 8px; accent-color: #f0907c; }
+    input[type='checkbox'] { width: 20px; height: 20px; accent-color: #f0907c; }
+    .steps { display: flex; gap: 8px; }
+    button { flex: 1; min-height: 36px; border: 0; border-radius: 18px; background: #33343f; color: inherit; font: inherit; cursor: pointer; }
+    p { color: #a09fa9; font-size: 13px; margin: 14px 0 0; }
+  </style>
+  <label><b>Delay the picture</b><input type="checkbox" id="on" /></label>
+  <input type="range" id="ms" min="0" max="3000" step="10" aria-label="Delay" />
+  <label><span>Delay</span><output id="shown"></output></label>
+  <div class="steps" style="margin-top: 12px"><button data-by="-50">Earlier</button><button data-by="50">Later</button></div>
+  <p>Play someone talking and adjust until lips match the room.</p>
+  <script src="popup.js"></script>
+</html>

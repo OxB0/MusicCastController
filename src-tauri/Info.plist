@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Plays this computer's sound in the rooms you choose.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Finds and controls the receivers in your home.</string>
+  <key>NSBonjourServices</key>
+  <array><string>_raop._tcp</string></array>
+</dict>
+</plist>
