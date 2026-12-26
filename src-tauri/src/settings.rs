@@ -28,7 +28,9 @@ pub struct Settings {
     pub method: StreamMethod,
     pub latency_ms: u32,
     pub source: Option<String>,
-    pub mute_local: bool,
+    /// Quiet this computer's speakers while a room plays it. Was `mute_local`
+    /// and off by default, which played everything twice.
+    pub silence_local: bool,
     pub close_to_tray: bool,
     /// The keyboard's volume keys control the rooms while they play this computer.
     pub volume_keys: bool,
@@ -53,7 +55,7 @@ impl Default for Settings {
             method: StreamMethod::default(),
             latency_ms: mcc_core::stream::DEFAULT_LATENCY_MS,
             source: None,
-            mute_local: false,
+            silence_local: true,
             close_to_tray: true,
             volume_keys: true,
             volume_popup: true,
@@ -157,6 +159,11 @@ mod tests {
         assert!(store.merge(serde_json::json!({"latency_ms": "loud"})).is_err());
         let reloaded = Store::load(path.clone()).get();
         assert_eq!((reloaded.latency_ms, reloaded.appearance.as_str()), (900, "system"));
+        assert!(reloaded.silence_local);
+
+        // Files of older versions hold the old default.
+        std::fs::write(&path, r#"{"mute_local": false}"#).unwrap();
+        assert!(Store::load(path.clone()).get().silence_local);
 
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(Store::load(path.clone()).get().latency_ms, mcc_core::stream::DEFAULT_LATENCY_MS);

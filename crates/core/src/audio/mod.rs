@@ -45,5 +45,5 @@ pub(crate) fn stay_awake_in_background() {
 
 pub use bus::{AudioBus, Frame};
 pub use capture::{list_sources, AudioSource, Capture, TEST_TONE};
-pub use local_output::{LocalOutput, LocalPlan};
+pub use local_output::{LocalOutput, LocalPlan, Touch, TouchSink};
 pub use resample::{DriftResampler, OUTPUT_RATE};

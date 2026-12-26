@@ -2210,7 +2210,7 @@ dependencies = [
 
 [[package]]
 name = "mcc-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -2226,6 +2226,7 @@ dependencies = [
  "socket2",
  "tokio",
  "windows",
+ "windows-core",
 ]
 
 [[package]]
@@ -2321,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "musiccast-controller"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "log",

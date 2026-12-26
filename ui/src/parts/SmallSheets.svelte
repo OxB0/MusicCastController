@@ -88,7 +88,7 @@
   <Sheet title="Other AirPlay speakers" {onclose}>
     {#each otherSpeakers() as speaker (speaker.id)}
       {const cast = $derived(castFor(speaker.id))}
-      <label class="toggle"><span><b dir="auto">{speaker.name}</b><small>{speaker.unsupported ?? cast?.message ?? (cast ? { connecting: 'Connecting…', streaming: 'Playing this computer', reconnecting: 'Reconnecting…', stopped: 'Stopped' }[cast.state] : speaker.model)}</small></span>
+      <label class="toggle"><span><b dir="auto">{speaker.name}</b><small>{speaker.unsupported ?? cast?.message ?? (cast ? { connecting: 'Connecting…', starting: 'Connecting…', streaming: 'Playing this computer', reconnecting: 'Reconnecting…', stopped: 'Stopped' }[cast.state] : speaker.model)}</small></span>
         <input type="checkbox" role="switch" disabled={!!speaker.unsupported} checked={!!cast && cast.state !== 'stopped'} onchange={(e) => run('cast_speaker', { id: speaker.id, on: e.currentTarget.checked })} /></label>
       {#if cast && cast.state !== 'stopped'}
         <label class="slide"><span>Volume</span><Slider label="Volume" value={app.settings.volumes[speaker.id] ?? 30} oninput={(e) => { app.settings.volumes[speaker.id] = e; run('speaker_volume', { id: speaker.id, percent: e }); }} /><output>{app.settings.volumes[speaker.id] ?? 30}%</output></label>

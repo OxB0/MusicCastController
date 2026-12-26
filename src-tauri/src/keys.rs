@@ -3,13 +3,15 @@
 
 use crate::cast::Caster;
 use crate::popup::{Popup, Row};
+use mcc_core::audio::Touch;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Wry};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::time::{timeout_at, Instant};
 
 pub const SUPPORTED: bool = cfg!(windows);
@@ -28,6 +30,8 @@ const HOLD_LIMIT: Duration = Duration::from_secs(8);
 /// Presses piled up behind a slow receiver must not become one loud jump.
 const MOST_AT_ONCE: i64 = 5;
 const SPEAKER_STEP: f32 = 2.0;
+/// How often to try again while another program holds the keys.
+const CLAIM_AGAIN: Duration = Duration::from_secs(3);
 const POPUP_LINGERS: Duration = Duration::from_secs(15);
 /// How long our own count is fresher than what the receiver last reported.
 const COUNT_LASTS: Duration = Duration::from_millis(1500);
@@ -40,11 +44,12 @@ enum Key {
     Mute,
 }
 
-pub struct Presses(UnboundedReceiver<Key>);
+pub struct Presses(UnboundedReceiver<Key>, UnboundedSender<Key>);
 
 /// The keys to take over, listened to from the start but only claimed later.
 pub fn plugin() -> (tauri::plugin::TauriPlugin<Wry>, Presses) {
     let (send, receive) = unbounded_channel();
+    let others = send.clone();
     let plugin = tauri_plugin_global_shortcut::Builder::new()
         .with_handler(move |_, shortcut, event| {
             let down = event.state == ShortcutState::Pressed;
@@ -62,7 +67,7 @@ pub fn plugin() -> (tauri::plugin::TauriPlugin<Wry>, Presses) {
             let _ = send.send(key);
         })
         .build();
-    (plugin, Presses(receive))
+    (plugin, Presses(receive, others))
 }
 
 /// Claims the keys while they are wanted and gives them back afterwards.
@@ -73,17 +78,33 @@ pub fn start(app: AppHandle, caster: Caster, presses: Presses, check: mpsc::Rece
     }
     let popup = Popup::new(app.clone());
     tauri::async_runtime::spawn(listen(app.clone(), caster.clone(), popup.clone(), presses.0));
+    // Presses that Windows acted on, because another program has the keys or
+    // they came from a headset or a knob, still mean the rooms.
+    let (store, casts, others) = (caster.store.clone(), caster.casts.clone(), presses.1);
+    caster.streams.on_touch(move |touch| {
+        if store.get().volume_keys {
+            log::debug!("this computer's volume was used: {touch:?}");
+            if !casts.bypassed.swap(true, Ordering::Relaxed) {
+                casts.changed.notify_one();
+            }
+            for key in from_touch(touch) {
+                let _ = others.send(key);
+            }
+        }
+    });
     // Claiming waits for the main thread, so it gets a thread of its own.
     let work = move || {
         let mut claimed = false;
         let mut complained = false;
+        let mut wanted = false;
         loop {
             // A stream that stops often comes right back, so keep the display
             // a while before throwing it away.
-            match check.recv_timeout(POPUP_LINGERS) {
+            match check.recv_timeout(if wanted && !claimed { CLAIM_AGAIN } else { POPUP_LINGERS }) {
                 Ok(()) => while check.try_recv().is_ok() {},
+                Err(mpsc::RecvTimeoutError::Timeout) if wanted && !claimed => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if !claimed {
+                    if !wanted {
                         popup.discard();
                     }
                     continue;
@@ -91,18 +112,21 @@ pub fn start(app: AppHandle, caster: Caster, presses: Presses, check: mpsc::Rece
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
             let settings = caster.store.get();
-            let wanted = settings.volume_keys && !caster.casts.live().is_empty();
+            wanted = settings.volume_keys && !caster.casts.live().is_empty();
             complained &= wanted;
             if wanted && !claimed {
-                claimed = claim(&app, &mut complained);
+                claimed = claim(&app, &mut complained, settings.silence_local);
             } else if !wanted && claimed {
                 let _ = app.global_shortcut().unregister_all();
                 claimed = false;
                 log::info!("volume keys control the computer again");
             }
+            if caster.casts.keys_taken.swap(claimed, Ordering::Relaxed) != claimed {
+                caster.casts.changed.notify_one();
+            }
             if !settings.volume_popup {
                 popup.discard();
-            } else if claimed {
+            } else if wanted {
                 popup.prepare();
             }
         }
@@ -118,7 +142,15 @@ fn held_modifiers() -> impl Iterator<Item = Modifiers> {
     (1..16).map(move |set| (0..4).filter(|bit| set & (1 << bit) != 0).map(|bit| all[bit]).collect())
 }
 
-fn claim(app: &AppHandle, complained: &mut bool) -> bool {
+fn from_touch(touch: Touch) -> Vec<Key> {
+    match touch {
+        Touch::Louder => vec![Key::Press(1), Key::Release(1)],
+        Touch::Quieter => vec![Key::Press(-1), Key::Release(-1)],
+        Touch::Mute => vec![Key::Mute],
+    }
+}
+
+fn claim(app: &AppHandle, complained: &mut bool, silent: bool) -> bool {
     let shortcuts = app.global_shortcut();
     let Err(error) = KEYS.iter().try_for_each(|key| shortcuts.register(Shortcut::new(None, *key))) else {
         // Windows treats Shift + volume as a different key. Without these, a
@@ -135,8 +167,12 @@ fn claim(app: &AppHandle, complained: &mut bool) -> bool {
     };
     // All or nothing: half a set of keys would be confusing.
     let _ = shortcuts.unregister_all();
-    log::warn!("cannot take over the volume keys: {error}");
     if !std::mem::replace(complained, true) {
+        log::warn!("cannot take over the volume keys: {error}");
+        if silent {
+            // The presses are noticed on the speakers instead.
+            return false;
+        }
         let _ = app.emit("notice", "Another program is using the volume keys, so they still control this computer.");
     }
     false

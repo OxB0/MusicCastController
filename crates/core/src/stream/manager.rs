@@ -2,7 +2,7 @@ use super::engine::Engine;
 use super::pull::PullSession;
 use super::session::{Command, Refused, Session};
 use super::{frames_from_ms, DEFAULT_LATENCY_MS, LATENCY_RANGE_MS, RECEIVER_EXTRA_MS};
-use crate::audio::{AudioBus, Capture, LocalOutput, LocalPlan};
+use crate::audio::{AudioBus, Capture, LocalOutput, LocalPlan, Touch, TouchSink};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -34,6 +34,8 @@ pub struct Target {
 #[serde(rename_all = "snake_case")]
 pub enum TargetState {
     Connecting,
+    /// Connected, but the receiver has not shown that it is playing yet.
+    Starting,
     Streaming,
     Reconnecting,
     Stopped,
@@ -51,6 +53,11 @@ pub struct TargetStatus {
 /// reason to give up, for example because someone chose another input.
 pub type DropPolicy =
     Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+
+/// A receiver that needs longer than this to start probably never will.
+const START_LIMIT: Duration = Duration::from_secs(10);
+const NOT_STARTING: &str = "Connected, but the receiver has not started playing. \
+     A firewall or VPN on this computer may be blocking it.";
 
 type StatusSink = Arc<dyn Fn(TargetStatus) + Send + Sync>;
 type CaptureSink = Arc<dyn Fn(Result<String, String>) + Send + Sync>;
@@ -85,6 +92,7 @@ struct Inner {
     on_status: StatusSink,
     on_capture: CaptureSink,
     policy: DropPolicy,
+    on_touch: Mutex<Option<TouchSink>>,
 }
 
 #[derive(Clone)]
@@ -105,6 +113,7 @@ impl StreamManager {
             on_status: Arc::new(on_status),
             on_capture: Arc::new(on_capture),
             policy,
+            on_touch: Mutex::default(),
         }))
     }
 
@@ -198,29 +207,34 @@ impl StreamManager {
         }
     }
 
+    /// Who hears about it when someone uses this computer's volume while its
+    /// speakers are kept quiet.
+    pub fn on_touch(&self, touched: impl Fn(Touch) + Send + Sync + 'static) {
+        *self.0.on_touch.lock() = Some(Arc::new(touched));
+    }
+
     /// What this computer's own speakers do while something is streaming.
     pub fn set_local(&self, plan: LocalPlan) {
+        // Headphones were plugged in, or another output was chosen.
+        let moved = self.0.pipeline.lock().as_ref().and_then(|p| p.local.as_ref()).is_some_and(|l| l.moved());
         {
             let mut settings = self.0.settings.lock();
-            if settings.local == plan {
+            if settings.local == plan && !moved {
                 return;
             }
             settings.local = plan;
         }
         if let Some(pipeline) = self.0.pipeline.lock().as_mut() {
+            if moved {
+                // Put the old speakers back before touching the new ones.
+                pipeline.local = None;
+            }
             match &mut pipeline.local {
                 Some(output) => output.change(plan).unwrap_or_else(|e| log::warn!("speakers: {e:#}")),
-                None => pipeline.local = start_local(plan),
+                None => pipeline.local = self.0.start_local(plan),
             }
         }
     }
-}
-
-fn start_local(plan: LocalPlan) -> Option<LocalOutput> {
-    LocalOutput::start(plan).unwrap_or_else(|e| {
-        log::warn!("speakers: {e:#}");
-        None
-    })
 }
 
 /// What to ask a receiver for, so that it plays `latency_ms` after us.
@@ -242,9 +256,17 @@ impl Inner {
         *pipeline = Some(Pipeline {
             engine: engine.clone(),
             _capture: self.capture(source),
-            local: start_local(local),
+            local: self.start_local(local),
         });
         engine
+    }
+
+    fn start_local(&self, plan: LocalPlan) -> Option<LocalOutput> {
+        let touched = self.on_touch.lock().clone().unwrap_or_else(|| Arc::new(|_| {}));
+        LocalOutput::start(plan, touched).unwrap_or_else(|e| {
+            log::warn!("speakers: {e:#}");
+            None
+        })
     }
 
     fn capture(&self, source: Option<String>) -> Capture {
@@ -297,6 +319,14 @@ impl Link {
         })
     }
 
+    /// Resolves once the receiver has shown that it is really playing.
+    fn proof(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        match self {
+            Self::AirPlay(session) => Box::pin(session.following()),
+            Self::Pull(session) => Box::pin(session.playing()),
+        }
+    }
+
     async fn run(
         &mut self,
         commands: &mut mpsc::UnboundedReceiver<Command>,
@@ -325,11 +355,12 @@ async fn supervise(
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) {
     let mut ever_connected = false;
+    let mut ever_played = false;
     let mut failures = 0u32;
     let mut last_message = None;
     let reason = loop {
         let Some(manager) = inner.upgrade() else { return };
-        let state = if ever_connected { TargetState::Reconnecting } else { TargetState::Connecting };
+        let state = if ever_played { TargetState::Reconnecting } else { TargetState::Connecting };
         manager.report(&target, generation, state, last_message.take());
         let latency = manager.latency_for(&target.id);
         drop(manager);
@@ -343,10 +374,34 @@ async fn supervise(
             Some(Ok(mut session)) => {
                 ever_connected = true;
                 let started = Instant::now();
-                if let Some(manager) = inner.upgrade() {
-                    manager.report(&target, generation, TargetState::Streaming, None);
-                }
-                match session.run(&mut commands, &mut volume).await {
+                let report = |state, message: Option<&str>| {
+                    if let Some(manager) = inner.upgrade() {
+                        manager.report(&target, generation, state, message.map(String::from));
+                    }
+                };
+                let waiting = if ever_played { TargetState::Reconnecting } else { TargetState::Starting };
+                report(waiting, None);
+                let mut proof = session.proof();
+                let result = {
+                    let run = session.run(&mut commands, &mut volume);
+                    let late = tokio::time::sleep(START_LIMIT);
+                    tokio::pin!(run, late);
+                    let (mut playing, mut warned) = (false, false);
+                    loop {
+                        tokio::select! {
+                            result = &mut run => break result,
+                            () = &mut proof, if !playing => {
+                                (playing, ever_played) = (true, true);
+                                report(TargetState::Streaming, None);
+                            }
+                            () = &mut late, if !playing && !warned => {
+                                warned = true;
+                                report(waiting, Some(NOT_STARTING));
+                            }
+                        }
+                    }
+                };
+                match result {
                     Ok(()) => {
                         session.close().await;
                         break None;

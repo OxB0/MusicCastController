@@ -31,7 +31,8 @@ async fn play(url: String, heard: Heard, limit: usize) {
     }
 }
 
-async fn receiver(heard: Heard, first_limit: usize) -> String {
+/// `state` is what it answers when asked whether it plays.
+async fn receiver(heard: Heard, first_limit: usize, state: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let url = Arc::new(Mutex::new(String::new()));
@@ -56,7 +57,7 @@ async fn receiver(heard: Heard, first_limit: usize) -> String {
                 let limit = if plays == 1 { first_limit } else { usize::MAX };
                 tokio::spawn(play(url.lock().unwrap().clone(), heard.clone(), limit));
             }
-            let body = "<service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/ctl</controlURL></service>";
+            let body = format!("<service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/ctl</controlURL></service><CurrentTransportState>{state}</CurrentTransportState>");
             let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             stream.write_all(reply.as_bytes()).await.unwrap();
         }
@@ -95,7 +96,7 @@ fn tone(bytes: &[u8]) -> (usize, Vec<i16>) {
 async fn receiver_hears_an_unbroken_tone() {
     let heard = Heard::default();
     let manager = manager(Arc::default());
-    manager.connect(target(receiver(heard.clone(), usize::MAX).await), None, 0);
+    manager.connect(target(receiver(heard.clone(), usize::MAX, "PLAYING").await), None, 0);
     tokio::time::sleep(Duration::from_secs(5)).await;
     manager.disconnect("r").await;
     assert!(!manager.any_active());
@@ -121,11 +122,20 @@ async fn plays_again_after_the_receiver_hangs_up() {
     let heard = Heard::default();
     let states = Arc::new(Mutex::new(Vec::new()));
     let manager = manager(states.clone());
-    manager.connect(target(receiver(heard.clone(), 400_000).await), None, 0);
+    manager.connect(target(receiver(heard.clone(), 400_000, "PLAYING").await), None, 0);
     tokio::time::sleep(Duration::from_secs(9)).await;
     assert_eq!(manager.state("r"), Some(TargetState::Streaming));
     manager.disconnect("r").await;
     use TargetState::*;
-    assert_eq!(*states.lock().unwrap(), [Connecting, Streaming, Reconnecting, Streaming, Stopped]);
+    assert_eq!(*states.lock().unwrap(), [Connecting, Starting, Streaming, Reconnecting, Reconnecting, Streaming, Stopped]);
     assert_eq!(heard.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fetching_the_stream_is_not_yet_playing() {
+    let manager = manager(Arc::default());
+    manager.connect(target(receiver(Heard::default(), usize::MAX, "TRANSITIONING").await), None, 0);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(manager.state("r"), Some(TargetState::Starting));
+    manager.disconnect("r").await;
 }

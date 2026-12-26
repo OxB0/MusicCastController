@@ -12,6 +12,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -25,8 +26,10 @@ pub const STREAM_INPUTS: [&str; 2] = ["airplay", "server"];
 pub struct CastView {
     #[serde(flatten)]
     pub status: TargetStatus,
-    /// Zones playing it; empty for plain AirPlay speakers.
+    /// Zones chosen for it; empty for plain AirPlay speakers.
     pub zones: BTreeSet<String>,
+    /// Those that are switched on and set to it. The others are on their way.
+    pub playing: BTreeSet<String>,
 }
 
 /// How long a room may take to switch on before it no longer counts.
@@ -54,7 +57,7 @@ impl Group {
     /// Compare with what the receiver reports: rooms that were switched off or
     /// turned to something else leave, rooms that now play our stream join.
     fn follow(&mut self, reported: &BTreeMap<String, Value>, now: Instant) -> bool {
-        let before: Vec<String> = self.zones.keys().cloned().collect();
+        let before = self.zones.clone();
         for (zone, status) in reported {
             if status.is_null() {
                 continue;
@@ -71,7 +74,7 @@ impl Group {
                 _ => {}
             }
         }
-        !before.iter().eq(self.zones.keys())
+        before != self.zones
     }
 }
 
@@ -82,6 +85,11 @@ pub struct Casts {
     pub silenced: Mutex<HashSet<String>>,
     /// The last press of the mute key.
     pub muted: Mutex<Option<(bool, Instant)>>,
+    /// The volume keys are ours, so Windows does not act on them.
+    pub keys_taken: AtomicBool,
+    /// Yet it did act on a press, from a headset say. The mute switch is then
+    /// needed to tell those presses apart and cannot run the light.
+    pub bypassed: AtomicBool,
     /// Something changed on a receiver or a stream.
     pub changed: Notify,
     status: Mutex<BTreeMap<String, TargetStatus>>,
@@ -94,9 +102,10 @@ impl Casts {
         self.status
             .lock()
             .values()
-            .map(|status| CastView {
-                status: status.clone(),
-                zones: groups.get(&status.id).map(|g| g.zones.keys().cloned().collect()).unwrap_or_default(),
+            .map(|status| {
+                let zones = groups.get(&status.id).map(|g| g.zones.clone()).unwrap_or_default();
+                let playing = zones.iter().filter(|(_, m)| **m == Member::Playing).map(|(z, _)| z.clone()).collect();
+                CastView { status: status.clone(), zones: zones.into_keys().collect(), playing }
             })
             .collect()
     }
@@ -113,11 +122,15 @@ impl Casts {
         self.status.lock().insert(status.id.clone(), status);
     }
 
-    /// Everything playing this computer: receiver and zones, no zones for a
-    /// plain AirPlay speaker.
+    /// Everything really playing this computer, not still connecting: receiver
+    /// and zones, no zones for a plain AirPlay speaker.
     pub fn live(&self) -> BTreeMap<String, BTreeSet<String>> {
         let views = self.views().into_iter();
-        views.filter(|c| c.status.state != TargetState::Stopped).map(|c| (c.status.id, c.zones)).collect()
+        views
+            .filter(|c| matches!(c.status.state, TargetState::Streaming | TargetState::Reconnecting))
+            .filter(|c| c.zones.is_empty() || !c.playing.is_empty())
+            .map(|c| (c.status.id, c.playing))
+            .collect()
     }
 
     pub fn dismiss(&self, id: &str) {
@@ -153,6 +166,11 @@ pub fn drop_policy(hub: Arc<std::sync::OnceLock<Hub>>, casts: Arc<Casts>) -> Dro
             verdict
         })
     })
+}
+
+/// The receiver takes our stream, whether or not it can be heard yet.
+fn connected(state: TargetState) -> bool {
+    matches!(state, TargetState::Starting | TargetState::Streaming)
 }
 
 fn judge(status: &Value) -> Result<(), String> {
@@ -232,12 +250,12 @@ impl Caster {
     async fn settle(&self, id: &str, zone: &str, input: &str, before: BTreeMap<String, Value>, first: bool) {
         for _ in 0..80 {
             match self.streams.state(id) {
-                Some(TargetState::Streaming) => break,
+                Some(state) if connected(state) => break,
                 None => return,
                 _ => tokio::time::sleep(Duration::from_millis(250)).await,
             }
         }
-        if self.streams.state(id) != Some(TargetState::Streaming) {
+        if !self.streams.state(id).is_some_and(connected) {
             return;
         }
         let set = |zone: String, command: &'static str, key: &'static str, value: String| async move {
@@ -297,7 +315,7 @@ impl Caster {
         let mut changed = false;
         for id in ids {
             // Before that rooms are still being set up; `drop_policy` handles drops.
-            if self.streams.state(&id) != Some(TargetState::Streaming) {
+            if !self.streams.state(&id).is_some_and(connected) {
                 continue;
             }
             let Ok(device) = self.hub.device(&id) else { continue };
@@ -334,10 +352,16 @@ impl Caster {
 
     /// Tell this computer's speakers, and with them the mute key's light, what to do.
     pub fn update_speakers(&self) {
+        // Until a room really plays, this computer stays the one to be heard.
+        if self.casts.live().is_empty() {
+            self.casts.bypassed.store(false, Ordering::Relaxed);
+            return self.streams.set_local(LocalPlan::default());
+        }
         let settings = self.store.get();
-        let light = settings.volume_keys && settings.mute_light && crate::CAN_TAKE_KEYS;
+        let ours = self.casts.keys_taken.load(Ordering::Relaxed) && !self.casts.bypassed.load(Ordering::Relaxed);
+        let light = settings.volume_keys && settings.mute_light && ours;
         self.streams.set_local(LocalPlan {
-            silent: settings.mute_local,
+            silent: settings.silence_local,
             mute_light: light.then(|| self.all_muted()),
         });
     }
@@ -392,8 +416,10 @@ mod tests {
 
         // Still waking up: not a reason to give up on it.
         assert!(!group.follow(&zones(("standby", "airplay"), ("standby", "airplay")), start));
+        assert_eq!(group.zones["main"], Member::Joining(start));
         // While settling, a zone the receiver woke by itself is not ours.
-        assert!(!group.follow(&zones(("on", "airplay"), ("on", "airplay")), start));
+        assert!(group.follow(&zones(("on", "airplay"), ("on", "airplay")), start), "it plays now");
+        assert_eq!(names(&group), ["main"]);
         group.settling = 0;
         assert!(group.follow(&zones(("on", "airplay"), ("on", "airplay")), start));
         assert_eq!(names(&group), ["main", "zone2"]);

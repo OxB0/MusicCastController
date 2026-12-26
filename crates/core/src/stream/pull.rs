@@ -2,6 +2,7 @@ use super::engine::Engine;
 use super::session::Command;
 use super::Target;
 use anyhow::{bail, Context, Result};
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,6 +55,21 @@ impl PullSession {
         Ok(session)
     }
 
+    /// Resolves once the receiver itself says that it is playing.
+    pub fn playing(&self) -> impl Future<Output = ()> + Send + 'static {
+        let (http, url) = (self.http.clone(), self.control_url.clone());
+        async move {
+            loop {
+                if let Ok(reply) = soap(&http, &url, "GetTransportInfo", &[]).await {
+                    if tag(&reply, "CurrentTransportState") == Some("PLAYING") {
+                        return;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        }
+    }
+
     /// Returns Ok when we were asked to stop.
     pub async fn run(&mut self, commands: &mut mpsc::UnboundedReceiver<Command>) -> Result<()> {
         let abandoned = abandoned(self.listeners.clone());
@@ -71,29 +87,33 @@ impl PullSession {
         let _ = tokio::time::timeout(Duration::from_secs(2), self.soap("Stop", &[])).await;
     }
 
-    async fn soap(&self, action: &str, arguments: &[(&str, &str)]) -> Result<()> {
-        let arguments: String =
-            arguments.iter().map(|(name, value)| format!("<{name}>{}</{name}>", escape(value))).collect();
-        let body = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
-             s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{SERVICE}\">\
-             <InstanceID>0</InstanceID>{arguments}</u:{action}></s:Body></s:Envelope>"
-        );
-        let reply = self
-            .http
-            .post(&self.control_url)
-            .header("Content-Type", "text/xml; charset=\"utf-8\"")
-            .header("SOAPAction", format!("\"{SERVICE}#{action}\""))
-            .body(body)
-            .send()
-            .await
-            .with_context(|| format!("the receiver did not answer {action}"))?;
-        if !reply.status().is_success() {
-            let text = reply.text().await.unwrap_or_default();
-            bail!("the receiver refused {action}: {}", tag(&text, "errorDescription").unwrap_or("unknown reason"));
-        }
-        Ok(())
+    async fn soap(&self, action: &str, arguments: &[(&str, &str)]) -> Result<String> {
+        soap(&self.http, &self.control_url, action, arguments).await
     }
+}
+
+async fn soap(http: &reqwest::Client, control_url: &str, action: &str, arguments: &[(&str, &str)]) -> Result<String> {
+    let arguments: String =
+        arguments.iter().map(|(name, value)| format!("<{name}>{}</{name}>", escape(value))).collect();
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" \
+         s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:{action} xmlns:u=\"{SERVICE}\">\
+         <InstanceID>0</InstanceID>{arguments}</u:{action}></s:Body></s:Envelope>"
+    );
+    let reply = http
+        .post(control_url)
+        .header("Content-Type", "text/xml; charset=\"utf-8\"")
+        .header("SOAPAction", format!("\"{SERVICE}#{action}\""))
+        .body(body)
+        .send()
+        .await
+        .with_context(|| format!("the receiver did not answer {action}"))?;
+    let ok = reply.status().is_success();
+    let text = reply.text().await.unwrap_or_default();
+    if !ok {
+        bail!("the receiver refused {action}: {}", tag(&text, "errorDescription").unwrap_or("unknown reason"));
+    }
+    Ok(text)
 }
 
 impl Drop for PullSession {

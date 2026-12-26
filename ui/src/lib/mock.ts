@@ -18,8 +18,8 @@ const devices = [
   device('C', '192.0.2.13', ['Bedroom', 'Office'], { main: status('standby', 'tv', 72), zone2: status('standby', 'airplay', 85) }, null),
   device('B', '192.0.2.12', ['Studio', 'Hallway'], { main: status('on', 'airplay', 83), zone2: status('standby', 'airplay', 99) }, { input: 'airplay', playback: 'play' }),
 ];
-let casts: Cast[] = [{ id: 'B', name: 'Studio', state: 'streaming', message: null, zones: ['main'] }];
-let settings: any = { appearance: 'system', method: 'low_delay', latency_ms: 700, source: null, mute_local: false, close_to_tray: true, volume_keys: true, volume_popup: true, mute_light: true, delays: {}, volumes: {}, scene_names: {}, routines: [] };
+let casts: Cast[] = [{ id: 'B', name: 'Studio', state: 'streaming', message: null, zones: ['main'], playing: ['main'] }];
+let settings: any = { appearance: 'system', method: 'low_delay', latency_ms: 700, source: null, silence_local: true, close_to_tray: true, volume_keys: true, volume_popup: true, mute_light: true, delays: {}, volumes: {}, scene_names: {}, routines: [] };
 const handlers: Record<string, (p: any) => void> = {};
 (window as any).mockEvent = (event: string, payload: any) => handlers[event]?.(payload);
 const lists: Record<string, any> = {
@@ -38,7 +38,7 @@ export const mock: Backend = {
     if (command === 'cast_room') {
       const old = casts.find((c) => c.id === args.id), zones = new Set(old?.zones);
       args.on ? zones.add(args.zone) : zones.delete(args.zone);
-      casts = [...casts.filter((c) => c.id !== args.id), ...(zones.size ? [{ id: args.id, name: args.id, state: 'streaming' as const, message: null, zones: [...zones] }] : [])];
+      casts = [...casts.filter((c) => c.id !== args.id), ...(zones.size ? [{ id: args.id, name: args.id, state: 'streaming' as const, message: null, zones: [...zones], playing: [...zones] }] : [])];
       handlers.casts(casts);
       return null;
     }

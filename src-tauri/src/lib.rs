@@ -126,7 +126,7 @@ async fn start(handle: &AppHandle, check_keys: mpsc::Sender<()>) -> anyhow::Resu
     let streams = {
         let (on_status, on_capture) = (handle.clone(), handle.clone());
         let (status_casts, last_capture) = (casts.clone(), capture.clone());
-        let check_keys = check_keys.clone();
+        let (check_keys, capture_casts) = (check_keys.clone(), casts.clone());
         StreamManager::new(
             move |status| {
                 status_casts.on_status(status);
@@ -136,6 +136,8 @@ async fn start(handle: &AppHandle, check_keys: mpsc::Sender<()>) -> anyhow::Resu
             },
             move |status| {
                 *last_capture.lock() = Some(status.clone());
+                // The sound output may have changed, and with it what to silence.
+                capture_casts.changed.notify_one();
                 let _ = on_capture.emit("capture", status);
             },
             cast::drop_policy(shared_hub, casts.clone()),

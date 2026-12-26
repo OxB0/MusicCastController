@@ -49,7 +49,10 @@ const HUES = [28, 200, 305, 85, 155, 262, 350, 120];
 /** Every room keeps its own colour. */
 export const hueOf = (room: Room) => HUES[Math.max(0, rooms().findIndex((r) => r.key === room.key)) % HUES.length];
 
-const CAST_TEXT = { connecting: 'Connecting to this computer…', streaming: 'Playing this computer', reconnecting: 'Reconnecting…', stopped: '' };
+const CAST_TEXT = { connecting: 'Connecting…', starting: 'Connecting…', streaming: 'Playing this computer', reconnecting: 'Reconnecting…', stopped: '' };
+
+/** A connection alone is not sound: the room must be on and set to it too. */
+export const castState = (cast: Cast, zone = '') => (cast.state === 'streaming' && zone && !cast.playing.includes(zone) ? 'starting' : cast.state);
 
 /** Everything the interface says about a room right now. */
 export function describe(room: Room) {
@@ -57,15 +60,17 @@ export function describe(room: Room) {
   const status = device.zones[room.zone] ?? {};
   const on = status.power === 'on';
   const cast = castFor(device.id, room.zone);
+  const state = cast && castState(cast, room.zone);
   const network = device.features?.system?.input_list?.find((i: any) => i.id === status.input)?.play_info_type === 'netusb';
   const play = on && !cast && network && device.play?.input === status.input ? device.play : null;
   const tuner = on && status.input === 'tuner' && device.tuner?.band ? device.tuner : null;
   const source = inputName(device, status.input);
   const title = !on && !cast ? '' : cast ? 'Computer audio' : tuner ? tuner.rds?.program_service || frequency(tuner.band, tuner[tuner.band]?.freq ?? 0) : play?.track || source;
-  const detail = !on && !cast ? '' : cast ? CAST_TEXT[cast.state] : [play?.artist, play?.album].filter(Boolean).join(' · ') || (title === source ? '' : source);
+  const detail = !on && !cast ? '' : state ? CAST_TEXT[state] : [play?.artist, play?.album].filter(Boolean).join(' · ') || (title === source ? '' : source);
   return {
     status, on, cast, play, source, title, detail,
-    playing: cast?.state === 'streaming' || play?.playback === 'play',
+    connecting: !!state && state !== 'streaming',
+    playing: state === 'streaming' || play?.playback === 'play',
     art: play?.albumart_url ? artwork(device, play.albumart_url) : '',
     icon: cast ? 'computer' : on ? inputIcon(status.input) : 'speaker',
     max: status.max_volume || 161,

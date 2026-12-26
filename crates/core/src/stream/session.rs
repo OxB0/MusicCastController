@@ -3,11 +3,12 @@ use super::rtsp::{Response, RtspClient};
 use super::Target;
 use anyhow::{bail, Context, Result};
 use socket2::{Domain, Protocol, Socket, Type};
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 const KEEPALIVE: Duration = Duration::from_secs(5);
@@ -35,6 +36,7 @@ pub struct Session {
     engine: Arc<Engine>,
     sink: Arc<Sink>,
     listeners: [JoinHandle<()>; 2],
+    following: watch::Receiver<bool>,
 }
 
 impl Session {
@@ -81,8 +83,9 @@ impl Session {
         let kind = [("Content-Type", "application/sdp".to_string())];
         accept("ANNOUNCE", rtsp.request("ANNOUNCE", &url, &kind, sdp.as_bytes()).await?)?;
 
+        let (asked, following) = watch::channel(false);
         let (control, timing, audio) = (bind(local)?, bind(local)?, bind(local)?);
-        let timing_listener = tokio::spawn(answer_timing(tokio_socket(&timing)?, engine.clone()));
+        let timing_listener = tokio::spawn(answer_timing(tokio_socket(&timing)?, engine.clone(), asked));
         let transport = format!(
             "RTP/AVP/UDP;unicast;interleaved=0-1;mode=record;control_port={};timing_port={}",
             control.local_addr()?.port(),
@@ -109,7 +112,7 @@ impl Session {
             latency,
         ));
         let control_listener = tokio::spawn(answer_control(tokio_socket(&control)?, engine.clone(), sink.clone()));
-        let mut session = Self { rtsp, url, engine, sink, listeners: [timing_listener, control_listener] };
+        let mut session = Self { rtsp, url, engine, sink, listeners: [timing_listener, control_listener], following };
         // From here on, dropping `session` cleans everything up.
         if session.sink.audio_addr.port() == 0 {
             bail!("the receiver did not say where to send audio");
@@ -132,6 +135,18 @@ impl Session {
         session.engine.add(session.sink.clone());
         session.send_title().await?;
         Ok(session)
+    }
+
+    /// Resolves once the receiver asks for our clock. It cannot play without
+    /// it, and a firewall that keeps the question out means silence.
+    pub fn following(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut following = self.following.clone();
+        async move {
+            let gone = following.wait_for(|asked| *asked).await.is_err();
+            if gone {
+                std::future::pending().await
+            }
+        }
     }
 
     /// Keep the session alive until it fails or `commands` closes.
@@ -268,7 +283,7 @@ fn timing_request(now: u64) -> [u8; 32] {
     packet
 }
 
-async fn answer_timing(socket: tokio::net::UdpSocket, engine: Arc<Engine>) {
+async fn answer_timing(socket: tokio::net::UdpSocket, engine: Arc<Engine>, asked: watch::Sender<bool>) {
     let mut buffer = [0u8; 128];
     loop {
         // Windows reports an unreachable peer as a receive error; carry on.
@@ -280,6 +295,7 @@ async fn answer_timing(socket: tokio::net::UdpSocket, engine: Arc<Engine>) {
         if n < 32 || buffer[1] & 0x7F != 0x52 {
             continue;
         }
+        asked.send_if_modified(|asked| !std::mem::replace(asked, true));
         let mut reply = [0u8; 32];
         reply[..4].copy_from_slice(&[0x80, 0xD3, 0x00, 0x07]);
         reply[8..16].copy_from_slice(&buffer[24..32]);

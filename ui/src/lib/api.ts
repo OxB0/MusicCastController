@@ -14,14 +14,14 @@ export type Device = {
   features: any; play: any; tuner: any; link: any;
 };
 export type Speaker = { id: string; name: string; model: string; address: string; unsupported: string | null };
-export type CastState = 'connecting' | 'streaming' | 'reconnecting' | 'stopped';
-export type Cast = { id: string; name: string; state: CastState; message: string | null; zones: string[] };
+export type CastState = 'connecting' | 'starting' | 'streaming' | 'reconnecting' | 'stopped';
+export type Cast = { id: string; name: string; state: CastState; message: string | null; zones: string[]; playing: string[] };
 export type RoomRef = { device: string; zone: string };
 export type RoutineRoom = RoomRef & { power: boolean; volume?: number; input?: string; computer_audio: boolean };
 export type Routine = { id: string; name: string; rooms: RoutineRoom[] };
 export type Settings = {
   appearance: 'system' | 'light' | 'dark'; method: 'low_delay' | 'steady'; latency_ms: number; source: string | null;
-  mute_local: boolean; close_to_tray: boolean; volume_keys: boolean; volume_popup: boolean; mute_light: boolean; delays: Record<string, number>; volumes: Record<string, number>;
+  silence_local: boolean; close_to_tray: boolean; volume_keys: boolean; volume_popup: boolean; mute_light: boolean; delays: Record<string, number>; volumes: Record<string, number>;
   scene_names: Record<string, string>; routines: Routine[];
 };
 /** A room (or speaker, when `zone` is empty) changed with the volume keys. */

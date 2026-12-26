@@ -80,7 +80,7 @@
         {:else if !view.on}
           <button class="pill solid" disabled={!device.online} onclick={() => tellRoom(room, 'setPower', { power: 'on' })}><Icon name="power" size={18} />Turn on</button>
         {/if}
-        {#if app.caps.capture}<button class={['pill', { solid: view.cast }]} disabled={busy || !device.online} aria-pressed={!!view.cast} onclick={toggleCast}><Icon name="computer" size={18} />{view.cast ? 'Stop computer audio' : 'Play computer audio'}</button>{/if}
+        {#if app.caps.capture}<button class={['pill', { solid: view.cast }]} disabled={busy || !device.online} aria-pressed={!!view.cast} onclick={toggleCast}><Icon name="computer" size={18} />{view.connecting ? 'Cancel' : view.cast ? 'Stop computer audio' : 'Play computer audio'}</button>{/if}
       </div>
       {#if view.on}
         <div class="volume">
@@ -89,6 +89,7 @@
           <output>{decibels(room)} dB</output>
         </div>
       {/if}
+      {#if view.cast?.message}<p class="problem">{view.cast.message}</p>{/if}
       {#if failed}<p class="problem">{failed.message}<button onclick={async () => { await run('dismiss', { id }); app.casts = app.casts.filter((c) => c !== failed); }}>Dismiss</button></p>{/if}
     </div>
     <nav aria-label="Room options">

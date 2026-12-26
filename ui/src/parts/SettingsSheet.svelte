@@ -41,7 +41,7 @@
       <label class="toggle"><span>Light the keyboard's mute key when the rooms are muted</span><input type="checkbox" role="switch" disabled={!app.settings.volume_keys} checked={app.settings.mute_light} onchange={(e) => change({ mute_light: e.currentTarget.checked })} /></label>
     {/if}
     {#if app.caps.mute}
-      <label class="toggle"><span>Silence this computer's speakers while playing in a room</span><input type="checkbox" role="switch" checked={app.settings.mute_local} onchange={(e) => change({ mute_local: e.currentTarget.checked })} /></label>
+      <label class="toggle"><span>Silence this computer's speakers while playing in a room</span><input type="checkbox" role="switch" checked={app.settings.silence_local} onchange={(e) => change({ silence_local: e.currentTarget.checked })} /></label>
     {/if}
   {/if}
   <h3>App</h3>

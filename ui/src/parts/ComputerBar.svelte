@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { app, change, otherSpeakers, run } from '../lib/store.svelte';
+  import { app, castState, change, otherSpeakers, run } from '../lib/store.svelte';
   import { backend } from '../lib/api';
   import Icon from './Icon.svelte';
   let { onspeakers }: { onspeakers: () => void } = $props();
   let level = $state(0);
   const live = $derived(app.casts.filter((c) => c.state !== 'stopped'));
   const names = $derived(live.flatMap((c) => (c.zones.length ? c.zones.map((z) => app.devices[c.id]?.zone_names[z]?.trim() ?? c.name) : [c.name])));
+  const playing = $derived(live.some((c) => (c.zones.length ? c.zones : ['']).some((z) => castState(c, z) === 'streaming')));
   const problem = $derived(live.length && app.capture && 'Err' in app.capture ? app.capture.Err : '');
   const source = $derived(app.capture && 'Ok' in app.capture ? app.capture.Ok : '');
 
@@ -23,7 +24,7 @@
 <footer class={{ live: live.length > 0 }} aria-label="Computer audio">
   <div class="who">
     <span class="badge"><Icon name="computer" size={22} /></span>
-    <div><b dir="auto">{live.length ? names.join(', ') : 'Computer audio'}</b><small class={{ bad: problem }}>{problem || (live.length ? source || 'Playing this computer' : 'Not playing in any room')}</small></div>
+    <div><b dir="auto">{live.length ? names.join(', ') : 'Computer audio'}</b><small class={{ bad: problem }}>{problem || (playing ? source || 'Playing this computer' : live.length ? 'Connecting…' : 'Not playing in any room')}</small></div>
   </div>
   <div class="meter" aria-hidden="true">{#each { length: 28 }, i}<i class={{ hot: level * 28 > i }}></i>{/each}</div>
   <div class="tools">
